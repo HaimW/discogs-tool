@@ -112,6 +112,28 @@ test('store: status filter, search, new batch via Enter', async ({ page }) => {
     ).toContain('Smoke batch');
 });
 
+test('store: price refresh shows the price, or that nothing is for sale', async ({ page }) => {
+    let stats = { lowest_price: { value: 12.5, currency: 'EUR' }, num_for_sale: 3 };
+    await page.route('https://api.discogs.com/marketplace/stats/**', (route) => route.fulfill({
+        status: 200,
+        headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' },
+        body: JSON.stringify(stats),
+    }));
+    await navTo(page, 'store');
+    const cell = page.locator('#median-cell-1');
+    await expect(cell).toHaveText('—');
+    await page.locator('button[title="Refresh price"]').first().click();
+    await expect(cell).toHaveText('EUR 12.50');
+
+    // Nothing listed: Discogs sends lowest_price null. Not the never-fetched dash.
+    stats = { lowest_price: null, num_for_sale: 0, blocked_from_sale: false };
+    await page.locator('button[title="Refresh price"]').first().click();
+    await expect(cell).toHaveText('None for sale');
+    await page.reload();
+    await navTo(page, 'store');
+    await expect(page.locator('#median-cell-1')).toHaveText('None for sale');
+});
+
 test('backup: export button present', async ({ page }) => {
     await navTo(page, 'backup');
     await expect(page.locator('button[data-on-click="exportFullBackup"]')).toHaveCount(1);

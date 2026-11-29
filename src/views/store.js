@@ -171,9 +171,7 @@ function renderStore() {
                       (r.sold_price ? '<span class="sold-detail">' + escHtml(r.sold_price) + '</span>' : '')
                     : '<span class="badge-active">Active</span>';
 
-                var priceHtml = r.median_price
-                    ? escHtml(_formatPriceRange(r.median_price, r.highest_price, r.median_price_currency))
-                    : '<span class="text-dim">—</span>';
+                var priceHtml = _storePriceCellHtml(r);
 
                 html += '<tr class="store-row' + (r.store_status === 'sold' ? ' store-row-sold' : '') + '">';
 
@@ -410,6 +408,22 @@ function _formatPriceRange(low, high, currency) {
     return str.trim();
 }
 
+// The Min Price cell. A fetched release with nothing for sale has no price;
+// it says so instead of showing the same dash as a never-fetched one.
+function _storePriceCellHtml(r) {
+    var when = r.median_price_updated_at
+        ? ' title="Checked ' + escHtml(r.median_price_updated_at.slice(0, 10)) + '"' : '';
+    if (r.median_price != null) {
+        return '<span' + when + '>' +
+            escHtml(_formatPriceRange(r.median_price, r.highest_price, r.median_price_currency)) + '</span>';
+    }
+    if (r.median_price_updated_at) {
+        var n = r.num_for_sale || 0;
+        return '<span class="text-dim"' + when + '>' + (n > 0 ? n + ' for sale, no price' : 'None for sale') + '</span>';
+    }
+    return '<span class="text-dim">—</span>';
+}
+
 async function storeRefreshPrice(releaseId) {
     var cell = document.getElementById('median-cell-' + releaseId);
     if (cell) cell.innerHTML = '<span class="text-dim">...</span>';
@@ -424,29 +438,26 @@ async function storeRefreshPrice(releaseId) {
 
         var lowestPrice = data && data.lowest_price ? data.lowest_price.value    : null;
         var currency    = data && data.lowest_price ? data.lowest_price.currency : null;
+        var fields = {
+            median_price: lowestPrice,
+            highest_price: null,
+            median_price_currency: currency,
+            num_for_sale: (data && data.num_for_sale) || 0,
+            median_price_updated_at: new Date().toISOString(),
+        };
 
         var item = await dbGet('store_items', releaseId);
         if (item) {
-            item.median_price = lowestPrice;
-            item.highest_price = null;
-            item.median_price_currency = currency;
-            item.median_price_updated_at = new Date().toISOString();
+            Object.assign(item, fields);
             await dbPut('store_items', item);
-            var cached = _storeItemsCache.find(function (i) { return i.id === releaseId; });
-            if (cached) {
-                cached.median_price = lowestPrice;
-                cached.highest_price = null;
-                cached.median_price_currency = currency;
-            }
         }
+        var cached = _storeItemsCache.find(function (i) { return i.id === releaseId; });
+        if (cached) Object.assign(cached, fields);
 
-        if (cell) {
-            cell.innerHTML = lowestPrice != null
-                ? escHtml(_formatPriceRange(lowestPrice, null, currency))
-                : '<span class="text-dim">—</span>';
-        }
+        if (cell) cell.innerHTML = _storePriceCellHtml(Object.assign({}, cached || item || {}, fields));
     } catch (e) {
-        if (cell) cell.innerHTML = '<span class="text-dim">Error</span>';
+        if (cell) cell.innerHTML = '<span class="text-dim" title="' + escHtml(String(e && e.message || e)) + '">Error</span>';
+        showToast('Price refresh failed: ' + (e && e.message || e), 'error');
         console.error('storeRefreshPrice error:', e);
     }
 }
