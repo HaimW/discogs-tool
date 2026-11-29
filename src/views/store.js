@@ -39,6 +39,7 @@ function renderStore() {
                 highest_price: item.highest_price || null,
                 median_price_currency: item.median_price_currency || null,
                 median_price_updated_at: item.median_price_updated_at || null,
+                num_for_sale: item.num_for_sale || 0,
                 added_at: item.added_at || '',
                 artist: rel.artist || 'Unknown',
                 title: rel.title || 'Unknown',
