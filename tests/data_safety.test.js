@@ -10,7 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '..');
-const FILES = ['src/utils.js', 'src/api.js', 'src/marketplace.js', 'src/backup.js',
+const FILES = ['src/utils.js', 'src/api.js', 'src/store_serial.js', 'src/marketplace.js', 'src/backup.js',
     'src/player_state.js', 'src/views/wantlist_sync.js'];
 
 // Indexes the code under test queries, per store.

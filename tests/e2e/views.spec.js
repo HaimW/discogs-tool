@@ -119,11 +119,36 @@ test('store: price refresh shows the price, or that nothing is for sale', async 
         headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' },
         body: JSON.stringify(stats),
     }));
+    let guide = {};
+    await page.route('https://api.discogs.com/marketplace/price_suggestions/**', (route) => route.fulfill({
+        status: 200,
+        headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' },
+        body: JSON.stringify(guide),
+    }));
     await navTo(page, 'store');
     const cell = page.locator('#median-cell-1');
     await expect(cell).toHaveText('—');
     await page.locator('button[title="Refresh price"]').first().click();
     await expect(cell).toHaveText('EUR 12.50');
+
+    // With a price guide: the range across grades, and this copy's grade.
+    guide = {
+        'Mint (M)': { currency: 'USD', value: 40 },
+        'Very Good Plus (VG+)': { currency: 'USD', value: 18.5 },
+        'Poor (P)': { currency: 'USD', value: 2 },
+    };
+    await page.evaluate(async () => {
+        const r = await dbGet('releases', 1);
+        r.media_condition = 'Very Good Plus (VG+)';
+        r.sleeve_condition = 'Generic';
+        await dbPut('releases', r);
+    });
+    await page.locator('button[title="Refresh price"]').first().click();
+    await expect(cell).toHaveText('EUR 12.50Guide USD 2.00 – 40.00 (VG+ 18.50)');
+    await page.reload();
+    await navTo(page, 'store');
+    await expect(page.locator('#serial-cell-1').locator('xpath=..').locator('.td-cond')).toHaveText('VG+ / Generic');
+    guide = {};
 
     // Nothing listed: Discogs sends lowest_price null. Not the never-fetched dash.
     stats = { lowest_price: null, num_for_sale: 0, blocked_from_sale: false };

@@ -42,11 +42,16 @@ function renderStore() {
                 sold_currency: item.sold_currency || null,
                 batch_id: item.batch_id || null,
                 median_price: item.median_price || null,
-                highest_price: item.highest_price || null,
                 median_price_currency: item.median_price_currency || null,
                 median_price_updated_at: item.median_price_updated_at || null,
                 num_for_sale: item.num_for_sale || 0,
+                guide_low: item.guide_low,
+                guide_high: item.guide_high,
+                guide_currency: item.guide_currency || null,
+                guide_for_condition: item.guide_for_condition,
                 added_at: item.added_at || '',
+                media_condition: rel.media_condition || null,
+                sleeve_condition: rel.sleeve_condition || null,
                 artist: rel.artist || 'Unknown',
                 title: rel.title || 'Unknown',
                 year: rel.year || '',
@@ -178,8 +183,8 @@ function renderStore() {
             html += '<div class="store-table-wrap"><table class="store-table">';
             html += '<thead><tr>' +
                 '<th>Serial</th><th>Artist</th><th>Title</th><th>Year</th>' +
-                '<th>Country</th><th>Style</th><th>Format</th>' +
-                '<th>Min Price</th><th>Status</th><th>Batch</th><th>Actions</th>' +
+                '<th>Country</th><th>Style</th><th>Format</th><th title="Media / sleeve, from your Discogs collection">Condition</th>' +
+                '<th>Price</th><th>Status</th><th>Batch</th><th>Actions</th>' +
                 '</tr></thead><tbody>';
 
             filtered.forEach(function (r) {
@@ -206,6 +211,7 @@ function renderStore() {
                 html += '<td>' + escHtml(r.country || '—') + '</td>';
                 html += '<td class="td-style">' + escHtml(r.styles || '—') + '</td>';
                 html += '<td>' + escHtml(r.format || '—') + '</td>';
+                html += '<td class="td-cond">' + _storeConditionHtml(r) + '</td>';
                 html += '<td id="median-cell-' + r.id + '" class="td-price">' + priceHtml + '</td>';
                 html += '<td>' + statusHtml + '</td>';
 
@@ -232,7 +238,7 @@ function renderStore() {
 
                 html += '</tr>';
                 html += '<tr id="store-price-row-' + r.id + '" style="display:none;">' +
-                    '<td colspan="11" class="store-price-cell">' +
+                    '<td colspan="12" class="store-price-cell">' +
                     '<div id="store-price-panel-' + r.id + '" class="wl-price-panel"></div>' +
                     '</td></tr>';
             });
@@ -433,6 +439,23 @@ function storeCancelEditSerial(releaseId, originalSerial) {
         '<button class="btn-icon" title="Edit serial"' + act('click', 'storeBeginEditSerial', [releaseId, originalSerial]) + '>✎</button>';
 }
 
+// ---- Condition ----
+
+// "VG+ / VG" (media / sleeve), full grades in the tooltip; a dash when the
+// collection copy has no grade (set it on Discogs, then re-sync).
+function _storeConditionText(r) {
+    var m = conditionShort(r.media_condition), sl = conditionShort(r.sleeve_condition);
+    if (!m && !sl) return '';
+    return (m || '—') + ' / ' + (sl || '—');
+}
+
+function _storeConditionHtml(r) {
+    var text = _storeConditionText(r);
+    if (!text) return '<span class="text-dim" title="No condition set in your Discogs collection">—</span>';
+    var full = 'Media: ' + (r.media_condition || '—') + '\nSleeve: ' + (r.sleeve_condition || '—');
+    return '<span title="' + escHtml(full) + '">' + escHtml(text) + '</span>';
+}
+
 // ---- Price range refresh ----
 
 function _formatPriceRange(low, high, currency) {
@@ -447,53 +470,94 @@ function _formatPriceRange(low, high, currency) {
 function _storePriceCellHtml(r) {
     var when = r.median_price_updated_at
         ? ' title="Checked ' + escHtml(r.median_price_updated_at.slice(0, 10)) + '"' : '';
+    var html;
     if (r.median_price != null) {
-        return '<span' + when + '>' +
-            escHtml(_formatPriceRange(r.median_price, r.highest_price, r.median_price_currency)) + '</span>';
-    }
-    if (r.median_price_updated_at) {
+        html = '<span' + when + '>' +
+            escHtml(_formatPriceRange(r.median_price, null, r.median_price_currency)) + '</span>';
+    } else if (r.median_price_updated_at) {
         var n = r.num_for_sale || 0;
-        return '<span class="text-dim"' + when + '>' + (n > 0 ? n + ' for sale, no price' : 'None for sale') + '</span>';
+        html = '<span class="text-dim"' + when + '>' + (n > 0 ? n + ' for sale, no price' : 'None for sale') + '</span>';
+    } else {
+        return '<span class="text-dim">—</span>';
     }
-    return '<span class="text-dim">—</span>';
+    var guide = _storeGuideText(r);
+    if (guide) {
+        html += '<span class="sold-detail" title="Discogs price suggestions, Poor to Mint' +
+            (r.guide_for_condition != null ? '; the second figure is for this copy\'s media grade' : '') +
+            '">Guide ' + escHtml(guide) + '</span>';
+    }
+    return html;
 }
 
-// Fetches one release's lowest price, saves it, redraws its cell. Throws on
-// a failed request (the cell then reads Error).
+// "USD 4.00 – 38.00 (VG+ 18.50)", or '' when no guide was fetched.
+function _storeGuideText(r) {
+    if (r.guide_low == null) return '';
+    var text = _formatPriceRange(r.guide_low, r.guide_high, r.guide_currency);
+    if (r.guide_for_condition != null) {
+        text += ' (' + conditionShort(r.media_condition) + ' ' + Number(r.guide_for_condition).toFixed(2) + ')';
+    }
+    return text;
+}
+
+// Saves price fields on a store item (DB and cache) and redraws its cell.
+async function _storeSavePriceFields(releaseId, fields, rel) {
+    var item = await dbGet('store_items', releaseId);
+    if (item) {
+        Object.assign(item, fields);
+        await dbPut('store_items', item);
+    }
+    var cached = _storeItemsCache.find(function (i) { return i.id === releaseId; });
+    if (cached) Object.assign(cached, fields);
+    var cell = document.getElementById('median-cell-' + releaseId);
+    if (cell) {
+        cell.innerHTML = _storePriceCellHtml(Object.assign({}, cached || item || {}, fields, {
+            media_condition: rel ? rel.media_condition : null
+        }));
+    }
+}
+
+// Fetches one release's lowest price, saves it, redraws its cell; then its
+// price guide. Throws when the lowest-price request fails (the cell then
+// reads Error); a failed guide request only logs and keeps the old guide.
 async function _storeFetchPrice(releaseId, config) {
     var cell = document.getElementById('median-cell-' + releaseId);
     if (cell) cell.innerHTML = '<span class="text-dim">...</span>';
+    var rel = await dbGet('releases', releaseId);
     try {
         // Authenticated /marketplace/stats: the preflight is accepted (checked
         // 2026-10-13), and unlike /releases/{id} — whose lowest_price is a bare
         // USD number — it returns { value, currency } in the seller's currency.
-        // It has no highest price, so this stores the lowest only.
+        // It has no highest price: the range comes from the price guide below.
         var data = await discogsGet('/marketplace/stats/' + releaseId, config);
-
-        var lowestPrice = data && data.lowest_price ? data.lowest_price.value    : null;
-        var currency    = data && data.lowest_price ? data.lowest_price.currency : null;
-        var fields = {
-            median_price: lowestPrice,
+        await _storeSavePriceFields(releaseId, {
+            median_price: data && data.lowest_price ? data.lowest_price.value : null,
             highest_price: null,
-            median_price_currency: currency,
+            median_price_currency: data && data.lowest_price ? data.lowest_price.currency : null,
             num_for_sale: (data && data.num_for_sale) || 0,
             median_price_updated_at: new Date().toISOString(),
-        };
-
-        var item = await dbGet('store_items', releaseId);
-        if (item) {
-            Object.assign(item, fields);
-            await dbPut('store_items', item);
-        }
-        var cached = _storeItemsCache.find(function (i) { return i.id === releaseId; });
-        if (cached) Object.assign(cached, fields);
-
-        cell = document.getElementById('median-cell-' + releaseId);
-        if (cell) cell.innerHTML = _storePriceCellHtml(Object.assign({}, cached || item || {}, fields));
+        }, rel);
     } catch (e) {
         cell = document.getElementById('median-cell-' + releaseId);
         if (cell) cell.innerHTML = '<span class="text-dim" title="' + escHtml(String(e && e.message || e)) + '">Error</span>';
         throw e;
+    }
+
+    // Price guide: Discogs' suggested price per grade (Poor..Mint), in your
+    // account's seller currency. The API exposes no listing or sales range,
+    // so this is the range shown. Needs seller settings on Discogs. No
+    // retries: it is optional, and backoff would stall a bulk refresh.
+    try {
+        var sugg = priceSuggestionSummary(
+            await discogsGet('/marketplace/price_suggestions/' + releaseId, config, 0),
+            rel && rel.media_condition);
+        await _storeSavePriceFields(releaseId, {
+            guide_low: sugg ? sugg.low : null,
+            guide_high: sugg ? sugg.high : null,
+            guide_currency: sugg ? sugg.currency : null,
+            guide_for_condition: sugg ? sugg.for_condition : null,
+        }, rel);
+    } catch (e) {
+        console.warn('Price guide unavailable for ' + releaseId + ':', e);
     }
 }
 
@@ -850,9 +914,14 @@ function _openPrintWindow(storeItems, releases, batches, title) {
                 title: rel.title || '',
                 year: rel.year || '',
                 format: rel.format || '',
+                media_condition: rel.media_condition || null,
+                sleeve_condition: rel.sleeve_condition || null,
                 median_price: item.median_price,
-                highest_price: item.highest_price || null,
                 median_price_currency: item.median_price_currency,
+                guide_low: item.guide_low,
+                guide_high: item.guide_high,
+                guide_currency: item.guide_currency || null,
+                guide_for_condition: item.guide_for_condition,
                 store_status: item.store_status || 'active'
             };
         })
@@ -865,7 +934,8 @@ function _openPrintWindow(storeItems, releases, batches, title) {
     var today = new Date().toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric' });
 
     var tableRows = rows.map(function (r) {
-        var price = r.median_price ? _formatPriceRange(r.median_price, r.highest_price, r.median_price_currency) : '—';
+        var price = r.median_price != null ? _formatPriceRange(r.median_price, null, r.median_price_currency) : '—';
+        var guide = _storeGuideText(r) || '—';
         var sold = r.store_status === 'sold' ? ' [SOLD]' : '';
         return '<tr>' +
             '<td>' + esc(r.serial) + '</td>' +
@@ -873,7 +943,9 @@ function _openPrintWindow(storeItems, releases, batches, title) {
             '<td>' + esc(r.title) + '</td>' +
             '<td>' + esc(String(r.year || '')) + '</td>' +
             '<td>' + esc(r.format) + '</td>' +
+            '<td>' + esc(_storeConditionText(r) || '—') + '</td>' +
             '<td>' + esc(price) + '</td>' +
+            '<td>' + esc(guide) + '</td>' +
             '<td>' + esc(sold.trim()) + '</td>' +
             '</tr>';
     }).join('');
@@ -887,6 +959,7 @@ function _openPrintWindow(storeItems, releases, batches, title) {
         '<style>' +
         'body{font-family:monospace;font-size:12px;color:#000;padding:20px;}' +
         'h1{font-size:16px;margin-bottom:4px;}' +
+        '.note{font-size:10px;color:#555;margin-top:6px;}' +
         '.sub{font-size:11px;color:#555;margin-bottom:16px;}' +
         'table{width:100%;border-collapse:collapse;}' +
         'th,td{text-align:left;padding:4px 8px;border-bottom:1px solid #ccc;}' +
@@ -898,11 +971,13 @@ function _openPrintWindow(storeItems, releases, batches, title) {
         '<h1>' + esc(title) + '</h1>' +
         '<div class="sub">' + esc(today) + ' &nbsp;·&nbsp; ' + rows.length + ' records</div>' +
         '<table><thead><tr>' +
-        '<th>Serial</th><th>Artist</th><th>Title</th><th>Year</th><th>Format</th><th>Price Range</th><th>Status</th>' +
+        '<th>Serial</th><th>Artist</th><th>Title</th><th>Year</th><th>Format</th><th>Condition</th><th>Lowest Listed</th><th>Price Range (guide)</th><th>Status</th>' +
         '</tr></thead><tbody>' + tableRows + '</tbody></table>' +
         '<div class="footer">Total records: ' + rows.length +
         (totalLowest ? ' &nbsp;·&nbsp; Total lowest value: ' + esc(totalLowest) : '') +
         '</div>' +
+        '<div class="note">Condition: media / sleeve. Price range: Discogs suggested prices from Poor to Mint; ' +
+        'in brackets, the suggestion for this copy\'s media grade.</div>' +
         '<script>window.onload=function(){window.print();};<\/script>' + // eslint-disable-line no-useless-escape -- keeps </script> from closing an inline script if this is ever inlined
         '</body></html>';
 

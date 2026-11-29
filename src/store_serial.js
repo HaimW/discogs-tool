@@ -147,3 +147,66 @@ function formatCurrencyTotals(totals) {
         return ((t.currency ? t.currency + ' ' : '') + t.amount.toFixed(2)).trim();
     }).join(' · ');
 }
+
+// ---- Condition and price-guide helpers ----
+
+// Discogs grading scale, best first. Collection dropdowns and
+// /marketplace/price_suggestions both use these exact strings.
+var DISCOGS_CONDITIONS = [
+    'Mint (M)', 'Near Mint (NM or M-)', 'Very Good Plus (VG+)', 'Very Good (VG)',
+    'Good Plus (G+)', 'Good (G)', 'Fair (F)', 'Poor (P)'
+];
+
+// "Very Good Plus (VG+)" -> "VG+"; other text (sleeve "Generic", "No Cover",
+// free text) is returned trimmed.
+function conditionShort(text) {
+    if (!text) return '';
+    var m = String(text).match(/\(([^)]+)\)\s*$/);
+    if (!m) return String(text).trim();
+    return m[1].replace(/^NM or M-$/, 'NM');
+}
+
+// Media and sleeve condition of a collection item, from its `notes`
+// ([{ field_id, value }]). `fieldIds` = { media, sleeve } from the user's
+// /collection/fields; Discogs' defaults are 1 and 2.
+function collectionItemConditions(notes, fieldIds) {
+    var ids = fieldIds || { media: 1, sleeve: 2 };
+    var out = { media: null, sleeve: null };
+    (notes || []).forEach(function (n) {
+        if (!n || n.value == null || n.value === '') return;
+        if (n.field_id === ids.media) out.media = String(n.value);
+        else if (n.field_id === ids.sleeve) out.sleeve = String(n.value);
+    });
+    return out;
+}
+
+// Field ids of "Media Condition" / "Sleeve Condition" in a
+// /users/{u}/collection/fields response, defaulting to 1 / 2.
+function conditionFieldIds(fieldsResponse) {
+    var ids = { media: 1, sleeve: 2 };
+    ((fieldsResponse && fieldsResponse.fields) || []).forEach(function (f) {
+        var name = String(f.name || '').toLowerCase();
+        if (name === 'media condition') ids.media = f.id;
+        else if (name === 'sleeve condition') ids.sleeve = f.id;
+    });
+    return ids;
+}
+
+// From a /marketplace/price_suggestions response: the lowest and highest
+// suggestion across conditions, and the one for `condition` (if given).
+// Returns null when the response holds no usable prices.
+function priceSuggestionSummary(data, condition) {
+    if (!data) return null;
+    var low = null, high = null, currency = null, forCond = null;
+    DISCOGS_CONDITIONS.forEach(function (c) {
+        var e = data[c];
+        var v = e ? Number(e.value) : NaN;
+        if (!isFinite(v) || v <= 0) return;
+        if (low === null || v < low) low = v;
+        if (high === null || v > high) high = v;
+        currency = currency || e.currency || null;
+        if (c === condition) forCond = v;
+    });
+    if (low === null) return null;
+    return { low: low, high: high, currency: currency, for_condition: forCond };
+}

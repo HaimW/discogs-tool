@@ -266,3 +266,47 @@ test('sumByCurrency never adds across currencies', () => {
     assert.equal(S.formatCurrencyTotals(totals), 'EUR 2.50 · USD 15.00 · 1.00');
     assert.equal(S.formatCurrencyTotals([]), '');
 });
+
+// ---- Condition and price-guide helpers ----
+
+test('conditionShort keeps the grade code, passes other text through', () => {
+    assert.equal(S.conditionShort('Very Good Plus (VG+)'), 'VG+');
+    assert.equal(S.conditionShort('Near Mint (NM or M-)'), 'NM');
+    assert.equal(S.conditionShort('Mint (M)'), 'M');
+    assert.equal(S.conditionShort('Generic'), 'Generic');
+    assert.equal(S.conditionShort(null), '');
+});
+
+test('collectionItemConditions reads media/sleeve from notes by field id', () => {
+    const notes = [
+        { field_id: 1, value: 'Very Good Plus (VG+)' },
+        { field_id: 2, value: 'Generic' },
+        { field_id: 3, value: 'shelf B' },
+    ];
+    assert.deepEqual({ ...S.collectionItemConditions(notes) }, { media: 'Very Good Plus (VG+)', sleeve: 'Generic' });
+    // Custom ids from /collection/fields.
+    assert.deepEqual({ ...S.collectionItemConditions(notes, { media: 3, sleeve: 9 }) }, { media: 'shelf B', sleeve: null });
+    assert.deepEqual({ ...S.collectionItemConditions(undefined) }, { media: null, sleeve: null });
+    assert.deepEqual({ ...S.collectionItemConditions([{ field_id: 1, value: '' }]) }, { media: null, sleeve: null });
+});
+
+test('conditionFieldIds finds the condition fields, defaults to 1/2', () => {
+    assert.deepEqual({ ...S.conditionFieldIds(null) }, { media: 1, sleeve: 2 });
+    assert.deepEqual({ ...S.conditionFieldIds({ fields: [
+        { id: 7, name: 'Media Condition' }, { id: 8, name: 'Sleeve Condition' }, { id: 3, name: 'Notes' },
+    ] }) }, { media: 7, sleeve: 8 });
+});
+
+test('priceSuggestionSummary gives low/high across grades and the one for a grade', () => {
+    const data = {
+        'Mint (M)': { currency: 'USD', value: 40 },
+        'Very Good Plus (VG+)': { currency: 'USD', value: 18.5 },
+        'Poor (P)': { currency: 'USD', value: 2 },
+        'Fair (F)': { currency: 'USD', value: 0 },
+    };
+    assert.deepEqual({ ...S.priceSuggestionSummary(data, 'Very Good Plus (VG+)') },
+        { low: 2, high: 40, currency: 'USD', for_condition: 18.5 });
+    assert.equal(S.priceSuggestionSummary(data, null).for_condition, null);
+    assert.equal(S.priceSuggestionSummary({}, null), null);
+    assert.equal(S.priceSuggestionSummary(null, null), null);
+});

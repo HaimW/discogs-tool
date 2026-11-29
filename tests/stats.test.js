@@ -153,7 +153,7 @@ test('percent labels', () => {
 
 function loadApi(db) {
     const el = { style: {}, textContent: '', disabled: false };
-    const ctx = load(['src/api.js'], { document: { getElementById: () => el }, setTimeout: (fn) => { fn(); } });
+    const ctx = load(['src/api.js', 'src/store_serial.js'], { document: { getElementById: () => el }, setTimeout: (fn) => { fn(); } });
     ctx.dbGet = async (store, id) => db[store] && db[store][id] ? JSON.parse(JSON.stringify(db[store][id])) : undefined;
     ctx.dbPut = async (store, item) => { (db[store] = db[store] || {})[item.id] = JSON.parse(JSON.stringify(item)); };
     ctx.dbGetAll = async (store) => Object.values(db[store] || {});

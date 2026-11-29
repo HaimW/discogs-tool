@@ -209,6 +209,14 @@ async function syncCollection(config) {
         await dbPut('folders', { id: folders[i].id, name: folders[i].name, count: folders[i].count || 0 });
     }
 
+    // Which custom fields hold Media / Sleeve Condition (Discogs defaults 1/2).
+    var condFields = { media: 1, sleeve: 2 };
+    try {
+        condFields = conditionFieldIds(await discogsGet('/users/' + config.username + '/collection/fields', config));
+    } catch (e) {
+        console.warn('Collection fields unavailable, using default condition field ids:', e);
+    }
+
     // Phase 1: Fetch releases per folder
     showSyncBanner('Fetching collection...');
     var realFolders = folders.filter(function (f) { return f.id !== 0; });
@@ -216,13 +224,13 @@ async function syncCollection(config) {
 
     for (var fi = 0; fi < realFolders.length; fi++) {
         showSyncBanner('Fetching folder: ' + realFolders[fi].name + '...');
-        await fetchFolderReleases(config, realFolders[fi].id, allReleases, realFolders[fi].id);
+        await fetchFolderReleases(config, realFolders[fi].id, allReleases, realFolders[fi].id, false, condFields);
     }
     // Catch-up pass against folder 0 ("All") to pick up unfiled releases.
     // skipDuplicates=true prevents the quantity++ branch from firing for
     // releases already captured from a custom folder — folder 0 returns
     // the entire collection, so without this every quantity would inflate by 1.
-    var allListing = await fetchFolderReleases(config, 0, allReleases, null, true);
+    var allListing = await fetchFolderReleases(config, 0, allReleases, null, true, condFields);
 
     // Save releases to IndexedDB — preserve synced_at and video_count
     // from existing records so a re-sync doesn't wipe previous video data.
@@ -373,7 +381,8 @@ function formatEta(seconds) {
 
 // Resolves to { fetched, reported }: items the pages held, and the total
 // Discogs reported (null when its pagination did not say).
-async function fetchFolderReleases(config, folderId, allReleases, tagFolderId, skipDuplicates) {
+// `condFields` = { media, sleeve } custom field ids (see conditionFieldIds).
+async function fetchFolderReleases(config, folderId, allReleases, tagFolderId, skipDuplicates, condFields) {
     var page = 1;
     var fetched = 0;
     var reported = null;
@@ -408,6 +417,10 @@ async function fetchFolderReleases(config, folderId, allReleases, tagFolderId, s
             } else if (!skipDuplicates) {
                 allReleases[rid].quantity++;
             }
+            // Condition of the first copy that has one graded.
+            var cond = collectionItemConditions(item.notes, condFields);
+            if (!allReleases[rid].media_condition && cond.media) allReleases[rid].media_condition = cond.media;
+            if (!allReleases[rid].sleeve_condition && cond.sleeve) allReleases[rid].sleeve_condition = cond.sleeve;
             if (tagFolderId && allReleases[rid].folder_ids.indexOf(tagFolderId) === -1) {
                 allReleases[rid].folder_ids.push(tagFolderId);
             }
