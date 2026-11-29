@@ -242,7 +242,20 @@ function renderStore() {
 
         html += '</div>'; // .store-inventory
 
+        // Search filters as you type, and every keystroke redraws the view.
+        // Hand focus and the caret back to the new search box, or typing
+        // stops after one letter.
+        var prev = document.activeElement;
+        var refocus = prev && prev.id === 'store-search-input'
+            ? { start: prev.selectionStart, end: prev.selectionEnd } : null;
         document.getElementById('app').innerHTML = html;
+        if (refocus) {
+            var input = document.getElementById('store-search-input');
+            if (input) {
+                input.focus();
+                try { input.setSelectionRange(refocus.start, refocus.end); } catch (e) { /* not a text input */ }
+            }
+        }
     }));
 }
 

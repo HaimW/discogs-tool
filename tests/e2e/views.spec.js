@@ -134,6 +134,19 @@ test('store: price refresh shows the price, or that nothing is for sale', async 
     await expect(page.locator('#median-cell-1')).toHaveText('None for sale');
 });
 
+test('store: search keeps focus while typing a whole word', async ({ page }) => {
+    await navTo(page, 'store');
+    await page.locator('#store-search-input').click();
+    await page.keyboard.type('A-001', { delay: 30 });
+    await expect(page.locator('#store-search-input')).toHaveValue('A-001');
+    await expect(page.locator('#store-search-input')).toBeFocused();
+    await expect(page.locator('#serial-cell-1')).toHaveCount(1);
+    // Caret stays where it was: insert in the middle.
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.type('x');
+    await expect(page.locator('#store-search-input')).toHaveValue('A-00x1');
+});
+
 async function seedStore(page, items) {
     await page.evaluate(async (items) => {
         for (const it of items) {
