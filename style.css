@@ -1684,6 +1684,9 @@ body { padding-bottom: var(--player-height); }
     font-size: 10px; font-weight: 700; color: #27ae60;
 }
 .sold-detail { display: block; font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+.sold-price-row { display: flex; gap: 8px; }
+.sold-price-row select { flex: 0 0 90px; }
+.sold-price-row input { flex: 1; min-width: 0; }
 .text-dim { color: var(--text-dim); }
 
 /* Serialize preview */

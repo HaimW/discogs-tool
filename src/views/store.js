@@ -2,6 +2,10 @@
 
 var _storeFilters = { q: '', status: '', batchId: null };
 var _storeItemsCache = [];
+// Release ids in the table as last drawn (filters applied), for bulk refresh.
+var _storeVisibleIds = [];
+// A running bulk price refresh: { done, total, stop } or null.
+var _storeBulk = null;
 
 // ---- Main render ----
 
@@ -34,6 +38,8 @@ function renderStore() {
                 store_status: item.store_status || 'active',
                 sold_date: item.sold_date || null,
                 sold_price: item.sold_price || null,
+                sold_amount: item.sold_amount,
+                sold_currency: item.sold_currency || null,
                 batch_id: item.batch_id || null,
                 median_price: item.median_price || null,
                 highest_price: item.highest_price || null,
@@ -69,6 +75,10 @@ function renderStore() {
         }
 
         filtered.sort(function (a, b) { return a.serial.localeCompare(b.serial); });
+        _storeVisibleIds = filtered.map(function (r) { return r.id; });
+        var refreshable = filtered.filter(function (r) { return r.store_status === 'active'; }).length;
+        var soldItems = storeItems.filter(function (i) { return i.store_status === 'sold'; });
+        var soldTotals = formatCurrencyTotals(sumByCurrency(soldItems.map(storeSoldMoney)));
 
         var hasSerials = storeItems.length > 0;
         var serializeBtnLabel = hasSerials ? 'Serialize New Records' : 'Serialize Collection';
@@ -80,10 +90,18 @@ function renderStore() {
         html += '<div class="store-title-row">';
         html += '<div class="collection-stats"><h1>Store</h1>';
         html += '<span class="stat-count">' + storeItems.length + ' serialized · ' +
-            storeItems.filter(function (i) { return i.store_status === 'sold'; }).length + ' sold</span>';
+            soldItems.length + ' sold' + (soldTotals ? ' · ' + escHtml(soldTotals) + ' taken' : '') + '</span>';
         html += '</div>';
         html += '<div class="store-header-actions">';
         html += '<button class="btn btn-primary"' + act('click', 'storeSerializePreview') + '>' + serializeBtnLabel + '</button>';
+        if (_storeBulk) {
+            html += '<button class="btn" id="store-bulk-btn"' + act('click', 'storeStopBulkRefresh') + '>Stop (' +
+                _storeBulk.done + '/' + _storeBulk.total + ')</button>';
+        } else if (refreshable) {
+            html += '<button class="btn" id="store-bulk-btn"' + act('click', 'storeRefreshAllPrices') +
+                ' title="Fetch the lowest price of every active record in the table below">Refresh ' +
+                refreshable + ' price' + (refreshable === 1 ? '' : 's') + '</button>';
+        }
         html += '<button class="btn"' + act('click', 'storePrintAll') + '>Print All</button>';
         html += '</div>';
         html += '</div>';
@@ -169,7 +187,7 @@ function renderStore() {
                 var statusHtml = r.store_status === 'sold'
                     ? '<span class="badge-sold">SOLD</span>' +
                       (r.sold_date ? '<span class="sold-detail">' + r.sold_date.slice(0, 10) + '</span>' : '') +
-                      (r.sold_price ? '<span class="sold-detail">' + escHtml(r.sold_price) + '</span>' : '')
+                      (_storeSoldText(r) ? '<span class="sold-detail">' + escHtml(_storeSoldText(r)) + '</span>' : '')
                     : '<span class="badge-active">Active</span>';
 
                 var priceHtml = _storePriceCellHtml(r);
@@ -206,8 +224,10 @@ function renderStore() {
                 html += '<button class="btn btn-sm"' + act('click', 'storePriceGuide', [r.id]) + ' title="Price suggestions by condition">$ Guide</button>';
                 if (r.store_status === 'active') {
                     html += '<button class="btn btn-sm btn-sold"' + act('click', 'storeMarkSoldModal', [r.id]) + ' title="Mark as sold">Sold</button>';
+                } else {
+                    html += '<button class="btn btn-sm"' + act('click', 'storeUnsell', [r.id]) + ' title="Undo the sale: back to active">Unsell</button>';
                 }
-                html += '<button class="btn btn-sm btn-danger"' + act('click', 'storeRemoveConfirm', [r.id, r.serial, r.artist, r.title]) + ' title="Remove from store and collection">&times;</button>';
+                html += '<button class="btn btn-sm btn-danger"' + act('click', 'storeRemoveConfirm', [r.id, r.serial, r.artist, r.title]) + ' title="Remove from store…">&times;</button>';
                 html += '</td>';
 
                 html += '</tr>';
@@ -425,12 +445,12 @@ function _storePriceCellHtml(r) {
     return '<span class="text-dim">—</span>';
 }
 
-async function storeRefreshPrice(releaseId) {
+// Fetches one release's lowest price, saves it, redraws its cell. Throws on
+// a failed request (the cell then reads Error).
+async function _storeFetchPrice(releaseId, config) {
     var cell = document.getElementById('median-cell-' + releaseId);
     if (cell) cell.innerHTML = '<span class="text-dim">...</span>';
     try {
-        var config = await getConfig();
-
         // Authenticated /marketplace/stats: the preflight is accepted (checked
         // 2026-10-13), and unlike /releases/{id} — whose lowest_price is a bare
         // USD number — it returns { value, currency } in the seller's currency.
@@ -455,12 +475,68 @@ async function storeRefreshPrice(releaseId) {
         var cached = _storeItemsCache.find(function (i) { return i.id === releaseId; });
         if (cached) Object.assign(cached, fields);
 
+        cell = document.getElementById('median-cell-' + releaseId);
         if (cell) cell.innerHTML = _storePriceCellHtml(Object.assign({}, cached || item || {}, fields));
     } catch (e) {
+        cell = document.getElementById('median-cell-' + releaseId);
         if (cell) cell.innerHTML = '<span class="text-dim" title="' + escHtml(String(e && e.message || e)) + '">Error</span>';
+        throw e;
+    }
+}
+
+async function storeRefreshPrice(releaseId) {
+    try {
+        await _storeFetchPrice(releaseId, await getConfig());
+    } catch (e) {
         showToast('Price refresh failed: ' + (e && e.message || e), 'error');
         console.error('storeRefreshPrice error:', e);
     }
+}
+
+// Refreshes every active record in the table as filtered, one request at a
+// time (discogsGet paces them to the rate limit). Stop ends it after the
+// request in flight.
+async function storeRefreshAllPrices() {
+    if (_storeBulk) return;
+    var ids = _storeVisibleIds.filter(function (id) {
+        var it = _storeItemsCache.find(function (i) { return i.id === id; });
+        return it && (it.store_status || 'active') === 'active';
+    });
+    if (!ids.length) return;
+    var bulk = _storeBulk = { done: 0, total: ids.length, failed: 0, stop: false };
+    _storeUpdateBulkButton();
+    try {
+        var config = await getConfig();
+        for (var i = 0; i < ids.length && !bulk.stop; i++) {
+            try {
+                await _storeFetchPrice(ids[i], config);
+            } catch (e) {
+                bulk.failed++;
+                console.error('storeRefreshAllPrices: release ' + ids[i], e);
+            }
+            bulk.done++;
+            _storeUpdateBulkButton();
+        }
+    } finally {
+        _storeBulk = null;
+    }
+    var msg = 'Prices refreshed: ' + (bulk.done - bulk.failed) + ' of ' + bulk.total +
+        (bulk.failed ? ', ' + bulk.failed + ' failed' : '') + (bulk.stop ? ' (stopped)' : '');
+    showToast(msg, bulk.failed ? 'error' : 'success');
+    if (_currentView === 'store') renderStore();
+}
+
+function storeStopBulkRefresh() {
+    if (_storeBulk) _storeBulk.stop = true;
+    var btn = document.getElementById('store-bulk-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Stopping…'; }
+}
+
+function _storeUpdateBulkButton() {
+    var btn = document.getElementById('store-bulk-btn');
+    if (!btn || !_storeBulk || _storeBulk.stop) return;
+    btn.textContent = 'Stop (' + _storeBulk.done + '/' + _storeBulk.total + ')';
+    btn.setAttribute('data-on-click', 'storeStopBulkRefresh');
 }
 
 // ---- Price guide (condition-based suggestions) ----
@@ -509,18 +585,36 @@ function storePriceGuide(releaseId) {
 
 // ---- Mark as sold ----
 
+var STORE_CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'SEK', 'NZD', 'MXN', 'BRL', 'ZAR', 'ILS'];
+
+// The sale as shown in the table: "USD 25.00", or older free text as typed.
+function _storeSoldText(r) {
+    var m = storeSoldMoney(r);
+    if (m && typeof r.sold_amount === 'number') return formatCurrencyTotals([m]);
+    return r.sold_price || '';
+}
+
 function storeMarkSoldModal(releaseId) {
     var item = _storeItemsCache.find(function (i) { return i.id === releaseId; });
     if (!item) return;
     var today = new Date().toISOString().slice(0, 10);
+    var cur = item.median_price_currency || 'USD';
+    var list = STORE_CURRENCIES.indexOf(cur) === -1 ? [cur].concat(STORE_CURRENCIES) : STORE_CURRENCIES;
+    var opts = list.map(function (c) {
+        return '<option value="' + escHtml(c) + '"' + (c === cur ? ' selected' : '') + '>' + escHtml(c) + '</option>';
+    }).join('');
     var html =
         '<h2 class="modal-title">Mark as Sold</h2>' +
         '<p class="modal-body"><strong>' + escHtml(item.serial) + '</strong></p>' +
         '<div class="modal-form">' +
-        '<label class="form-label">Sold date</label>' +
+        '<label class="form-label" for="sold-date-input">Sold date</label>' +
         '<input id="sold-date-input" class="form-input" type="date" value="' + today + '">' +
-        '<label class="form-label" style="margin-top:12px;">Price (optional)</label>' +
-        '<input id="sold-price-input" class="form-input" type="text" placeholder="e.g. USD 25.00">' +
+        '<label class="form-label" for="sold-amount-input" style="margin-top:12px;">Price (optional)</label>' +
+        '<div class="sold-price-row">' +
+        '<select id="sold-currency-input" class="form-input" aria-label="Currency">' + opts + '</select>' +
+        '<input id="sold-amount-input" class="form-input" type="number" min="0" step="0.01" inputmode="decimal" placeholder="25.00"' +
+        act('enter', 'storeConfirmSold', [releaseId]) + '>' +
+        '</div>' +
         '</div>' +
         '<div class="modal-actions">' +
         '<button class="btn"' + act('click', '_closeModal') + '>Cancel</button>' +
@@ -531,17 +625,43 @@ function storeMarkSoldModal(releaseId) {
 
 async function storeConfirmSold(releaseId) {
     var dateInput = document.getElementById('sold-date-input');
-    var priceInput = document.getElementById('sold-price-input');
-    var soldDate = dateInput ? dateInput.value : new Date().toISOString().slice(0, 10);
-    var soldPrice = priceInput ? priceInput.value.trim() : '';
+    var amountInput = document.getElementById('sold-amount-input');
+    var currencyInput = document.getElementById('sold-currency-input');
+    var soldDate = (dateInput && dateInput.value) || new Date().toISOString().slice(0, 10);
+    var raw = amountInput ? amountInput.value.trim() : '';
+    var amount = raw === '' ? null : Number(raw);
+    if (amount !== null && (!isFinite(amount) || amount < 0)) {
+        if (amountInput) amountInput.setCustomValidity('Enter an amount, e.g. 25.00');
+        if (amountInput) amountInput.reportValidity();
+        return;
+    }
+    var currency = currencyInput ? currencyInput.value : '';
     _closeModal();
 
     var item = await dbGet('store_items', releaseId);
     if (!item) return;
     item.store_status = 'sold';
     item.sold_date = soldDate;
-    item.sold_price = soldPrice || null;
+    item.sold_amount = amount;
+    item.sold_currency = amount === null ? null : currency;
+    // Kept as text too, for backups read by older versions of this page.
+    item.sold_price = amount === null ? null : currency + ' ' + amount.toFixed(2);
     await dbPut('store_items', item);
+    renderStore();
+}
+
+// Undo a sale: the record is active again and the sale is forgotten.
+async function storeUnsell(releaseId) {
+    var item = await dbGet('store_items', releaseId);
+    if (!item) return;
+    var was = { sold_date: item.sold_date, sold_price: item.sold_price, sold_amount: item.sold_amount, sold_currency: item.sold_currency };
+    item.store_status = 'active';
+    item.sold_date = null;
+    item.sold_price = null;
+    item.sold_amount = null;
+    item.sold_currency = null;
+    await dbPut('store_items', item);
+    showToast(item.serial + ' is active again' + (was.sold_price ? ' (sale of ' + was.sold_price + ' removed)' : ''), 'success');
     renderStore();
 }
 
@@ -550,16 +670,24 @@ async function storeConfirmSold(releaseId) {
 function storeRemoveConfirm(releaseId, serial, artist, title) {
     var html =
         '<h2 class="modal-title modal-title-danger">Remove Record</h2>' +
-        '<p class="modal-body">' +
-        'Removing <strong>' + escHtml(serial) + '</strong> (' + escHtml(artist) + ' — ' + escHtml(title) + ') ' +
-        'will permanently delete it from your store <strong>and</strong> your collection. This cannot be undone.' +
-        '</p>' +
-        '<p class="modal-note">Note: Your Discogs account is not affected. A re-sync will restore the record to this app.</p>' +
+        '<p class="modal-body"><strong>' + escHtml(serial) + '</strong> (' + escHtml(artist) + ' — ' + escHtml(title) + ')</p>' +
+        '<p class="modal-body"><strong>Remove from store</strong> drops its serial, price, sale and batch; ' +
+        'the record stays in your collection and can be serialized again (it gets a new number).</p>' +
+        '<p class="modal-body"><strong>Delete everywhere</strong> also deletes it from this app\'s collection, ' +
+        'with its videos, tracklist and your BPM/key notes. This cannot be undone.</p>' +
+        '<p class="modal-note">Your Discogs account is not affected either way. A re-sync brings a deleted record back, without its serial or notes.</p>' +
         '<div class="modal-actions">' +
         '<button class="btn"' + act('click', '_closeModal') + '>Cancel</button>' +
-        '<button class="btn btn-danger"' + act('click', 'storeConfirmRemove', [releaseId]) + '>Delete Permanently</button>' +
+        '<button class="btn"' + act('click', 'storeConfirmRemoveFromStore', [releaseId]) + '>Remove from store</button>' +
+        '<button class="btn btn-danger"' + act('click', 'storeConfirmRemove', [releaseId]) + '>Delete everywhere</button>' +
         '</div>';
     _showModal(html);
+}
+
+async function storeConfirmRemoveFromStore(releaseId) {
+    _closeModal();
+    await dbDelete('store_items', releaseId);
+    renderStore();
 }
 
 async function storeConfirmRemove(releaseId) {
@@ -713,7 +841,10 @@ function _openPrintWindow(storeItems, releases, batches, title) {
         })
         .sort(function (a, b) { return a.serial.localeCompare(b.serial); });
 
-    var totalMedian = rows.reduce(function (sum, r) { return sum + (r.median_price || 0); }, 0);
+    // Per currency: prices are in each seller's currency and are never converted.
+    var totalLowest = formatCurrencyTotals(sumByCurrency(rows.map(function (r) {
+        return r.median_price != null ? { amount: r.median_price, currency: r.median_price_currency || '' } : null;
+    })));
     var today = new Date().toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric' });
 
     var tableRows = rows.map(function (r) {
@@ -753,7 +884,7 @@ function _openPrintWindow(storeItems, releases, batches, title) {
         '<th>Serial</th><th>Artist</th><th>Title</th><th>Year</th><th>Format</th><th>Price Range</th><th>Status</th>' +
         '</tr></thead><tbody>' + tableRows + '</tbody></table>' +
         '<div class="footer">Total records: ' + rows.length +
-        (totalMedian > 0 ? ' &nbsp;·&nbsp; Total lowest value: ' + Number(totalMedian).toFixed(2) : '') +
+        (totalLowest ? ' &nbsp;·&nbsp; Total lowest value: ' + esc(totalLowest) : '') +
         '</div>' +
         '<script>window.onload=function(){window.print();};<\/script>' + // eslint-disable-line no-useless-escape -- keeps </script> from closing an inline script if this is ever inlined
         '</body></html>';

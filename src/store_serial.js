@@ -104,3 +104,46 @@ async function runSerialization(releasesToSerialize) {
         existingItems.push(newItem);
     }
 }
+
+// ---- Money: sale prices and totals per currency ----
+
+// A store item's sale as { amount, currency }, or null when it has none or it
+// cannot be read. Sales saved by older versions hold only free text in
+// sold_price ("USD 25.00", "25 EUR", "25"); that text is parsed here.
+function storeSoldMoney(item) {
+    if (!item) return null;
+    if (typeof item.sold_amount === 'number' && isFinite(item.sold_amount)) {
+        return { amount: item.sold_amount, currency: (item.sold_currency || '').toUpperCase() };
+    }
+    return parseMoney(item.sold_price);
+}
+
+function parseMoney(text) {
+    if (text == null) return null;
+    var s = String(text).trim();
+    if (!s) return null;
+    var m = s.match(/^([A-Za-z]{3})?\s*([0-9]+(?:[.,][0-9]{1,2})?)\s*([A-Za-z]{3})?$/);
+    if (!m || (m[1] && m[3])) return null;
+    return { amount: parseFloat(m[2].replace(',', '.')), currency: (m[1] || m[3] || '').toUpperCase() };
+}
+
+// Adds up { amount, currency } entries per currency, never across them.
+// Returns [{ currency, amount }] sorted by currency ('' = none stated, last).
+function sumByCurrency(entries) {
+    var totals = {};
+    entries.forEach(function (e) {
+        if (!e || typeof e.amount !== 'number' || !isFinite(e.amount)) return;
+        var c = e.currency || '';
+        totals[c] = (totals[c] || 0) + e.amount;
+    });
+    return Object.keys(totals)
+        .sort(function (a, b) { return (a === '') - (b === '') || a.localeCompare(b); })
+        .map(function (c) { return { currency: c, amount: totals[c] }; });
+}
+
+// "USD 30.00 · EUR 12.50", or '' for no totals.
+function formatCurrencyTotals(totals) {
+    return totals.map(function (t) {
+        return ((t.currency ? t.currency + ' ' : '') + t.amount.toFixed(2)).trim();
+    }).join(' · ');
+}

@@ -134,6 +134,82 @@ test('store: price refresh shows the price, or that nothing is for sale', async 
     await expect(page.locator('#median-cell-1')).toHaveText('None for sale');
 });
 
+async function seedStore(page, items) {
+    await page.evaluate(async (items) => {
+        for (const it of items) {
+            await dbPut('releases', { id: it.id, title: 'T' + it.id, artist: 'A' + it.id, year: 2000, country: 'Canada', format: 'Vinyl', folder_ids: [] });
+            await dbPut('store_items', { serial: 'CA-' + String(it.id).padStart(3, '0'), store_status: 'active', batch_id: null, ...it });
+        }
+    }, items);
+}
+
+test('store: bulk refresh fetches every active row in the filtered table', async ({ page }) => {
+    const asked = [];
+    await page.route('https://api.discogs.com/marketplace/stats/**', (route) => {
+        const id = Number(route.request().url().split('/').pop());
+        asked.push(id);
+        return route.fulfill({
+            status: 200,
+            headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' },
+            body: JSON.stringify({ lowest_price: { value: id, currency: id % 2 ? 'USD' : 'EUR' }, num_for_sale: 1 }),
+        });
+    });
+    await seedStore(page, [{ id: 501 }, { id: 502 }, { id: 503, store_status: 'sold' }]);
+    await navTo(page, 'store');
+    await page.fill('#store-search-input', 'CA-');
+    const btn = page.locator('#store-bulk-btn');
+    await expect(btn).toHaveText('Refresh 2 prices');
+    await btn.click();
+    await expect(page.locator('#median-cell-502')).toHaveText('EUR 502.00');
+    await expect(page.locator('#median-cell-501')).toHaveText('USD 501.00');
+    expect(asked.sort()).toEqual([501, 502]);   // sold 503 and the non-CA seed row are skipped
+});
+
+test('store: sold takes amount + currency, totals per currency, and can be undone', async ({ page }) => {
+    await seedStore(page, [{ id: 601, median_price_currency: 'CAD' }, { id: 602, store_status: 'sold', sold_price: 'USD 10' }]);
+    await navTo(page, 'store');
+    await page.locator('button[data-on-click="storeMarkSoldModal"][data-args-click="[601]"]').click();
+    await expect(page.locator('#sold-currency-input')).toHaveValue('CAD');
+    await page.fill('#sold-amount-input', '25.5');
+    await page.press('#sold-amount-input', 'Enter');
+    await expect(page.locator('.stat-count')).toContainText('2 sold · CAD 25.50 · USD 10.00 taken');
+    const saved = await page.evaluate(() => dbGet('store_items', 601));
+    expect(saved).toMatchObject({ store_status: 'sold', sold_amount: 25.5, sold_currency: 'CAD', sold_price: 'CAD 25.50' });
+
+    await page.locator('button[data-on-click="storeUnsell"][data-args-click="[601]"]').click();
+    await expect(page.locator('.stat-count')).toContainText('1 sold · USD 10.00 taken');
+    expect(await page.evaluate(() => dbGet('store_items', 601))).toMatchObject({ store_status: 'active', sold_amount: null, sold_price: null });
+});
+
+test('store: remove from store keeps the record in the collection', async ({ page }) => {
+    await seedStore(page, [{ id: 701 }, { id: 702 }]);
+    await navTo(page, 'store');
+    await page.locator('button[data-on-click="storeRemoveConfirm"][data-args-click^="[701,"]').click();
+    await page.locator('button[data-on-click="storeConfirmRemoveFromStore"]').click();
+    await expect(page.locator('#serial-cell-701')).toHaveCount(0);
+    expect(await page.evaluate(() => dbGet('releases', 701))).toBeTruthy();
+
+    await page.locator('button[data-on-click="storeRemoveConfirm"][data-args-click^="[702,"]').click();
+    await page.locator('button[data-on-click="storeConfirmRemove"]').click();
+    await expect(page.locator('#serial-cell-702')).toHaveCount(0);
+    expect(await page.evaluate(() => dbGet('releases', 702))).toBeFalsy();
+});
+
+test('store: print totals lowest prices per currency', async ({ page, context }) => {
+    await seedStore(page, [
+        { id: 801, median_price: 10, median_price_currency: 'USD' },
+        { id: 802, median_price: 5, median_price_currency: 'EUR' },
+        { id: 803, median_price: 2.5, median_price_currency: 'USD' },
+    ]);
+    await navTo(page, 'store');
+    await page.evaluate(() => { window.print = () => {}; });
+    const popup = context.waitForEvent('page');
+    await page.locator('button[data-on-click="storePrintAll"]').click();
+    const w = await popup;
+    await w.evaluate(() => { window.print = () => {}; });
+    await expect(w.locator('.footer')).toContainText('Total lowest value: EUR 5.00 · USD 12.50');
+});
+
 test('backup: export button present', async ({ page }) => {
     await navTo(page, 'backup');
     await expect(page.locator('button[data-on-click="exportFullBackup"]')).toHaveCount(1);

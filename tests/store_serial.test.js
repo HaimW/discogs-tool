@@ -236,3 +236,33 @@ test('runSerialization with nothing to do writes nothing', async () => {
     await app.runSerialization([{ id: 1, country: 'USA' }]);
     assert.deepEqual(db.puts, []);
 });
+
+// ---- money: sale prices and per-currency totals ----
+
+test('parseMoney reads the free text older versions saved', () => {
+    assert.deepEqual({ ...S.parseMoney('USD 25.00') }, { amount: 25, currency: 'USD' });
+    assert.deepEqual({ ...S.parseMoney('25,5 eur') }, { amount: 25.5, currency: 'EUR' });
+    assert.deepEqual({ ...S.parseMoney('25') }, { amount: 25, currency: '' });
+    assert.equal(S.parseMoney('about twenty'), null);
+    assert.equal(S.parseMoney('USD 5 EUR'), null);
+    assert.equal(S.parseMoney(''), null);
+    assert.equal(S.parseMoney(null), null);
+});
+
+test('storeSoldMoney prefers the structured sale over the text', () => {
+    assert.deepEqual({ ...S.storeSoldMoney({ sold_amount: 0, sold_currency: 'gbp', sold_price: 'USD 9' }) }, { amount: 0, currency: 'GBP' });
+    assert.deepEqual({ ...S.storeSoldMoney({ sold_price: 'CAD 12.50' }) }, { amount: 12.5, currency: 'CAD' });
+    assert.equal(S.storeSoldMoney({ sold_amount: null, sold_price: null }), null);
+});
+
+test('sumByCurrency never adds across currencies', () => {
+    const totals = S.sumByCurrency([
+        { amount: 10, currency: 'USD' }, { amount: 2.5, currency: 'EUR' }, null,
+        { amount: 5, currency: 'USD' }, { amount: 1, currency: '' }, { amount: NaN, currency: 'USD' },
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(totals)), [
+        { currency: 'EUR', amount: 2.5 }, { currency: 'USD', amount: 15 }, { currency: '', amount: 1 },
+    ]);
+    assert.equal(S.formatCurrencyTotals(totals), 'EUR 2.50 · USD 15.00 · 1.00');
+    assert.equal(S.formatCurrencyTotals([]), '');
+});

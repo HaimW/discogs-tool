@@ -458,19 +458,27 @@ Manage a physical record store or selling inventory directly from your collectio
 
 **Inventory table columns:** Serial, Artist, Title, Year, Country, Style, Format, Min Price, Status, Batch, Actions
 
+**Header:** count of serialized and sold records, plus the money taken from sales, totalled per currency.
+
 **Actions per item:**
 
 | Action | Description |
 |---|---|
-| Mark as Sold | Records sale date and price received |
+| Mark as Sold | Records sale date and price (amount + currency) |
+| Unsell | Undoes a sale: the record is active again and the sale is cleared |
 | Assign to Batch | Move item into a named batch |
-| Refresh Price | Pull current marketplace price from Discogs |
-| Open on Discogs | Jump to the listing on Discogs.com |
+| Refresh Price ($ ↺) | Pull the lowest marketplace price from Discogs; shows *None for sale* when nothing is listed |
+| Open on Discogs | Jump to the release on Discogs.com |
+| Remove (×) | **Remove from store** (keeps the record in your collection) or **Delete everywhere** (store and local collection) |
+
+**Refresh N prices** (header) fetches the price of every active record in the table as currently filtered, one request at a time at the Discogs rate limit (~1/s). **Stop** ends it after the request in flight.
 
 **Batch management:**
 - Create and name batches (selling events, locations, etc.)
 - Filter inventory to a single batch
-- Print serialised labels for a batch
+- Print a batch's inventory list
+
+**Print:** totals lowest prices per currency; amounts in different currencies are never added together.
 
 **Filters:** Free-text search (serial, artist, title), Status (All / Active / Sold), Batch
 
