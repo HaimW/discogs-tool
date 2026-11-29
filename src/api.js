@@ -49,6 +49,20 @@ function _rlDelay(bucket) {
     return Math.max(200, Math.round(60000 / effective));
 }
 
+// An Error for a non-2xx Discogs reply, carrying the HTTP status and
+// Discogs' own explanation ({ "message": "..." } in the body) when it sent one.
+async function discogsHttpError(r, path) {
+    var detail = '';
+    try {
+        var body = await r.json();
+        if (body && typeof body.message === 'string') detail = body.message;
+    } catch (e) { /* no JSON body */ }
+    var err = new Error('Discogs API ' + r.status + ' on ' + path + (detail ? ': ' + detail : ''));
+    err.status = r.status;
+    err.discogsMessage = detail;
+    return err;
+}
+
 async function discogsGet(path, config, _retries) {
     if (_retries === undefined) _retries = 3;
 
@@ -81,7 +95,7 @@ async function discogsGet(path, config, _retries) {
         return discogsGet(path, config, _retries - 1);
     }
 
-    if (!r.ok) throw new Error('Discogs API ' + r.status + ' on ' + path);
+    if (!r.ok) throw await discogsHttpError(r, path);
 
     _rlUpdate(_rl.auth, r.headers);
     return r.json();
@@ -168,7 +182,7 @@ async function discogsGetPublic(path, _retries) {
         return discogsGetPublic(path, _retries - 1);
     }
 
-    if (!r.ok) throw new Error('Discogs API ' + r.status + ' on ' + path);
+    if (!r.ok) throw await discogsHttpError(r, path);
     _rlUpdate(_rl.public, r.headers);
     return r.json();
 }

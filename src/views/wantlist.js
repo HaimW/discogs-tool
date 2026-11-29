@@ -459,31 +459,7 @@ function wlOpenPricePanel(releaseId, btn) {
     if (panel.style.display !== 'none') { panel.style.display = 'none'; return; }
     panel.innerHTML = '<div class="wl-price-loading">Loading prices…</div>';
     panel.style.display = 'block';
-    getConfig().then(function (config) {
-        discogsGet('/marketplace/price_suggestions/' + releaseId, config).then(function (data) {
-            var conditions = [
-                'Mint (M)', 'Near Mint (NM or M-)', 'Very Good Plus (VG+)',
-                'Very Good (VG)', 'Good Plus (G+)', 'Good (G)', 'Fair (F)', 'Poor (P)'
-            ];
-            var html = '<div class="wl-price-table">';
-            html += '<div class="wl-price-header">Price Suggestions</div>';
-            var hasData = false;
-            conditions.forEach(function (cond) {
-                var entry = data[cond];
-                if (!entry || !entry.value) return;
-                hasData = true;
-                html += '<div class="wl-price-row">';
-                html += '<span class="wl-price-cond">' + escHtml(cond.split('(')[0].trim()) + '</span>';
-                html += '<span class="wl-price-val">' + escHtml(entry.currency || '') + ' ' + Number(entry.value).toFixed(2) + '</span>';
-                html += '</div>';
-            });
-            if (!hasData) html += '<div class="wl-price-empty">No price data available.</div>';
-            html += '</div>';
-            panel.innerHTML = html;
-        }).catch(function () {
-            panel.innerHTML = '<div class="wl-price-empty">Could not load prices.</div>';
-        });
-    });
+    loadPriceGuide(panel, releaseId, 'Price Suggestions');
 }
 
 // ============ Marketplace Stats & Notifications ============

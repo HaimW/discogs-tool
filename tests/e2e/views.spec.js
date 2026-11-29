@@ -170,6 +170,34 @@ test('store: assigning a batch defaults to the newest batch, or the current one'
     await expect(page.locator('#batch-select')).toHaveValue(String(oldest));
 });
 
+test('store: price guide shows prices, or says why Discogs refused', async ({ page }) => {
+    let reply = { status: 200, body: { 'Very Good Plus (VG+)': { currency: 'EUR', value: 14.2 }, 'Mint (M)': { currency: 'EUR', value: 30 } } };
+    await page.route('https://api.discogs.com/marketplace/price_suggestions/**', (route) => route.fulfill({
+        status: reply.status,
+        headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' },
+        body: JSON.stringify(reply.body),
+    }));
+    await navTo(page, 'store');
+    const guide = page.locator('button[data-on-click="storePriceGuide"]').first();
+    const panel = page.locator('#store-price-panel-1');
+
+    await guide.click();
+    await expect(panel).toContainText('Very Good Plus');
+    await expect(panel).toContainText('EUR 14.20');
+    await guide.click();   // closes
+
+    // An account without seller settings (the friend's case).
+    reply = { status: 422, body: { message: 'You must fill out your seller settings first.' } };
+    await guide.click();
+    await expect(panel).toContainText('seller settings filled in');
+    await expect(panel.locator('a[href="https://www.discogs.com/settings/seller"]')).toHaveCount(1);
+    await guide.click();
+
+    reply = { status: 401, body: { message: 'You must authenticate to access this resource.' } };
+    await guide.click();
+    await expect(panel).toContainText('did not accept your token');
+});
+
 async function seedStore(page, items) {
     await page.evaluate(async (items) => {
         for (const it of items) {

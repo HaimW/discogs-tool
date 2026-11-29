@@ -394,3 +394,67 @@ function wlCloseDigDeeper() {
     var panel = document.getElementById('wl-dig-deeper-panel');
     if (panel) panel.style.display = 'none';
 }
+
+// ============ Price suggestions by condition (Store and Want List) ============
+//
+// GET /marketplace/price_suggestions/{id} needs the account's own token, and
+// Discogs answers it only for accounts that have filled in their seller
+// settings; prices come in that account's selling currency. Anyone else gets
+// an error, which is explained here rather than shown as a bare failure.
+
+var PRICE_GUIDE_CONDITIONS = [
+    'Mint (M)', 'Near Mint (NM or M-)', 'Very Good Plus (VG+)',
+    'Very Good (VG)', 'Good Plus (G+)', 'Good (G)', 'Fair (F)', 'Poor (P)'
+];
+var SELLER_SETTINGS_URL = 'https://www.discogs.com/settings/seller';
+
+function priceGuideHtml(data, title) {
+    var html = '<div class="wl-price-table">';
+    html += '<div class="wl-price-header">' + escHtml(title) + '</div>';
+    var hasData = false;
+    PRICE_GUIDE_CONDITIONS.forEach(function (cond) {
+        var entry = data && data[cond];
+        if (!entry || !entry.value) return;
+        hasData = true;
+        html += '<div class="wl-price-row">';
+        html += '<span class="wl-price-cond">' + escHtml(cond.split('(')[0].trim()) + '</span>';
+        html += '<span class="wl-price-val">' + escHtml(entry.currency || '') + ' ' + Number(entry.value).toFixed(2) + '</span>';
+        html += '</div>';
+    });
+    if (!hasData) html += '<div class="wl-price-empty">Discogs has no price suggestions for this release.</div>';
+    return html + '</div>';
+}
+
+// Why the request failed, in words the person can act on.
+function priceGuideErrorHtml(err) {
+    var status = err && err.status;
+    var msg = (err && err.discogsMessage) || '';
+    var seller = /seller/i.test(msg);
+    var text;
+    if (status === 401) {
+        text = 'Discogs did not accept your token. Check it on the Setup page.';
+    } else if (seller || status === 403 || status === 422) {
+        text = 'Discogs only gives price suggestions to accounts with seller settings filled in. ' +
+            '<a href="' + SELLER_SETTINGS_URL + '" target="_blank" rel="noopener">Fill in your seller settings on Discogs</a>, then try again.';
+        return '<div class="wl-price-empty">' + text +
+            (msg && !seller ? ' <span class="text-dim">(' + escHtml(msg) + ')</span>' : '') + '</div>';
+    } else if (status === 404) {
+        text = 'Discogs does not know this release.';
+    } else if (status) {
+        text = 'Discogs refused the request (HTTP ' + status + ')' + (msg ? ': ' + msg : '') + '.';
+    } else {
+        text = 'Could not reach Discogs. Check your connection and try again.';
+    }
+    return '<div class="wl-price-empty">' + escHtml(text) + '</div>';
+}
+
+// Fills `panel` with the price guide for `releaseId`.
+function loadPriceGuide(panel, releaseId, title) {
+    return getConfig()
+        .then(function (config) { return discogsGet('/marketplace/price_suggestions/' + releaseId, config); })
+        .then(function (data) { panel.innerHTML = priceGuideHtml(data, title); })
+        .catch(function (err) {
+            console.warn('Price guide for release ' + releaseId + ' failed:', err);
+            panel.innerHTML = priceGuideErrorHtml(err);
+        });
+}
