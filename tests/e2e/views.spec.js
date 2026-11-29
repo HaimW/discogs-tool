@@ -147,6 +147,29 @@ test('store: search keeps focus while typing a whole word', async ({ page }) => 
     await expect(page.locator('#store-search-input')).toHaveValue('A-00x1');
 });
 
+test('store: assigning a batch defaults to the newest batch, or the current one', async ({ page }) => {
+    await page.evaluate(async () => {
+        await dbPut('store_batches', { name: 'Newer', created_at: '2026-02-01' });
+        await dbPut('store_items', { id: 2, serial: 'A-002', store_status: 'active', batch_id: null });
+        await dbPut('releases', { id: 2, title: 'R2', artist: 'A2', folder_ids: [] });
+    });
+    const batches = await page.evaluate(() => dbGetAll('store_batches'));
+    const newest = Math.max(...batches.map((b) => b.id));
+    const oldest = Math.min(...batches.map((b) => b.id));
+    await navTo(page, 'store');
+
+    await page.locator('button[data-on-click="storeAssignBatchModal"][data-args-click="[2,null]"]').click();
+    await expect(page.locator('#batch-select')).toHaveValue(String(newest));
+    await page.locator('button[data-on-click="storeConfirmAssignBatch"]').click();
+    await expect.poll(() => page.evaluate(() => dbGet('store_items', 2).then((i) => i.batch_id))).toBe(newest);
+
+    // A record already in an older batch keeps showing that one.
+    await page.evaluate((id) => dbGet('store_items', 1).then((i) => dbPut('store_items', { ...i, batch_id: id })), oldest);
+    await navTo(page, 'store');
+    await page.locator('button[data-on-click="storeAssignBatchModal"][data-args-click="[1,' + oldest + ']"]').click();
+    await expect(page.locator('#batch-select')).toHaveValue(String(oldest));
+});
+
 async function seedStore(page, items) {
     await page.evaluate(async (items) => {
         for (const it of items) {

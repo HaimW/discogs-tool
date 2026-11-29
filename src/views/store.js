@@ -789,9 +789,13 @@ function storeAssignBatchModal(releaseId, currentBatchId) {
             );
             return;
         }
+        // A record already in a batch shows that batch; one in none defaults
+        // to the newest batch (ids are auto-increment, so the highest).
+        var preselect = currentBatchId != null ? currentBatchId
+            : batches.reduce(function (m, b) { return b.id > m ? b.id : m; }, -Infinity);
         var opts = '<option value="">— No batch —</option>';
         batches.forEach(function (b) {
-            opts += '<option value="' + b.id + '"' + (currentBatchId === b.id ? ' selected' : '') + '>' + escHtml(b.name) + '</option>';
+            opts += '<option value="' + b.id + '"' + (preselect === b.id ? ' selected' : '') + '>' + escHtml(b.name) + '</option>';
         });
         var html =
             '<h2 class="modal-title">Assign to Batch</h2>' +
